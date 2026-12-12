@@ -405,6 +405,7 @@ def build_master_dataset(raw_data: Dict[str, pd.DataFrame]) -> pd.DataFrame:
         total_volume_cm3=("item_volume_cm3", "sum"),
         primary_category=("product_category_name", _mode_or_first),
         seller_state=("seller_state", _mode_or_first),
+        primary_seller_id=("seller_id", _mode_or_first),
     )
 
     # ── 2. Strict 1-row-per-order aggregation of order_payments ────────────────
@@ -500,6 +501,8 @@ def build_master_dataset(raw_data: Dict[str, pd.DataFrame]) -> pd.DataFrame:
 # ── Analytical Aggregation Helpers ─────────────────────────────────────────────
 def get_kpis(df: pd.DataFrame) -> Dict[str, float]:
     total_orders = int(df["order_id"].nunique())
+    cust_col = "customer_unique_id" if "customer_unique_id" in df.columns else "customer_id"
+    total_customers = int(df[cust_col].nunique()) if len(df) else 0
     total_revenue = float(df["item_subtotal"].sum())
     aov = total_revenue / total_orders if total_orders else 0.0
 
@@ -509,11 +512,30 @@ def get_kpis(df: pd.DataFrame) -> Dict[str, float]:
 
     return {
         "total_orders": total_orders,
+        "total_customers": total_customers,
         "total_revenue": round(total_revenue, 2),
         "avg_order_value": round(aov, 2),
         "on_time_delivery_rate": round(on_time_rate, 4),
         "avg_review_score": round(avg_review, 2),
     }
+
+
+def get_monthly_orders_vs_delivery(df: pd.DataFrame) -> pd.DataFrame:
+    """Monthly total orders alongside delivered on-time rate (%) for combo charting."""
+    delivered = df[df["is_delivered"] & df["delivery_days"].notna() & (df["delivery_days"] > 0)].copy()
+    delivered["on_time_flag"] = (delivered["is_late"] == 0).astype(float)
+
+    orders_m = (
+        df.groupby("order_year_month", as_index=False)
+        .agg(total_orders=("order_id", "nunique"), total_revenue=("item_subtotal", "sum"))
+    )
+    deliv_m = (
+        delivered.groupby("order_year_month", as_index=False)
+        .agg(on_time_rate=("on_time_flag", "mean"))
+    )
+    merged = orders_m.merge(deliv_m, on="order_year_month", how="left").sort_values("order_year_month")
+    merged["on_time_pct"] = (merged["on_time_rate"].fillna(0.0) * 100.0).round(1)
+    return merged.reset_index(drop=True)
 
 
 def get_monthly_sales(df: pd.DataFrame) -> pd.DataFrame:
